@@ -72,8 +72,10 @@ fn icon_pixel(x: f32, y: f32, scale: f32) -> [u8; 4] {
     let dy = ((y - 8.0).abs() - 3.5).max(0.0);
     let alpha = coverage(dx.hypot(dy) - 4.0);
 
-    let t = ((x - 4.0 + (y - 8.0).abs()) * 0.5).clamp(0.0, 3.0);
-    let prompt = (x - 4.0 - t).hypot((y - 8.0).abs() - t);
+    let dx = 7.0 - x;
+    let dy = (y - 8.0).abs();
+    let t = ((dx + dy) * 0.5).clamp(0.0, 3.0);
+    let prompt = (dx - t).hypot(dy - t);
     let bar = (x - x.clamp(9.5, 12.0)).hypot(y - 11.0);
     let ink = coverage(prompt.min(bar) - 1.0);
 
@@ -341,6 +343,21 @@ pub fn post_command(handle: usize, command: TrayCommand) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_prompt_points_right() {
+        for size in [16, 20, 24, 32] {
+            let scale = size as f32 / 16.0;
+            let green = |x: f32, y: f32| {
+                let center = |v: f32| ((v * scale).floor() + 0.5) / scale;
+                icon_pixel(center(x), center(y), scale)[1]
+            };
+            assert!(green(7.0, 8.0) < green(4.0, 8.0));
+            for y in [5.0, 11.0] {
+                assert!(green(4.0, y) < green(7.0, y));
+            }
+        }
+    }
 
     #[test]
     fn tooltip_is_bounded_and_uses_short_ids_only() {
