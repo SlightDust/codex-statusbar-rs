@@ -1,5 +1,6 @@
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::metrics::MetricsSnapshot;
 use crate::rollout::{Poll, RolloutFile, RolloutStreamState};
@@ -25,6 +26,8 @@ struct ActiveSession {
     state: RolloutStreamState,
     tokens_used: i64,
     baseline: &'static str,
+    rejected: bool,
+    rejected_stamp: Option<(u64, Option<SystemTime>)>,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +49,11 @@ fn baseline_for(state: &mut RolloutStreamState, tokens_used: i64) -> &'static st
 
 fn due(now: Instant, last: Option<Instant>, interval: Duration) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
 }
 
 pub struct SessionTracker {
@@ -427,6 +435,18 @@ impl SessionTracker {
             self.status.rollout = Some("rollout-unreadable");
             return;
         }
+        let require_desktop_root = target.source != SOURCE_FORCED;
+        if validate_rollout(
+            &self.layout.sessions,
+            &path,
+            &target.thread_id,
+            require_desktop_root,
+        )
+        .is_none()
+        {
+            self.status.rollout = Some("rollout-untrusted");
+            return;
+        }
         let baseline = baseline_for(&mut state, tokens_used);
         self.status.rollout = file.tail_was_extended.then_some("tail-window-extended");
         self.active = Some(ActiveSession {
@@ -438,6 +458,8 @@ impl SessionTracker {
             state,
             tokens_used,
             baseline,
+            rejected: false,
+            rejected_stamp: None,
         });
     }
 
@@ -445,12 +467,93 @@ impl SessionTracker {
         let Some(active) = self.active.as_mut() else {
             return;
         };
+        let require_desktop_root = active.source != SOURCE_FORCED;
+        if active.rejected {
+            let stamp = file_stamp(&active.path);
+            if stamp.is_none() || stamp == active.rejected_stamp {
+                self.status.rollout = Some("rollout-untrusted");
+                return;
+            }
+            active.rejected_stamp = stamp;
+            if validate_rollout(
+                &self.layout.sessions,
+                &active.path,
+                &active.thread_id,
+                require_desktop_root,
+            )
+            .is_none()
+            {
+                self.status.rollout = Some("rollout-untrusted");
+                return;
+            }
+            match active.file.initialize(&mut active.state) {
+                Ok(()) => {
+                    if validate_rollout(
+                        &self.layout.sessions,
+                        &active.path,
+                        &active.thread_id,
+                        require_desktop_root,
+                    )
+                    .is_none()
+                    {
+                        active.state.reset();
+                        active.baseline = "none";
+                        active.rejected_stamp = file_stamp(&active.path);
+                        self.status.rollout = Some("rollout-untrusted");
+                        return;
+                    }
+                    active.rejected = false;
+                    active.rejected_stamp = None;
+                    active.baseline = baseline_for(&mut active.state, active.tokens_used);
+                    self.status.rollout = active
+                        .file
+                        .tail_was_extended
+                        .then_some("tail-window-extended");
+                }
+                Err(_) => self.status.rollout = Some("rollout-unreadable"),
+            }
+            return;
+        }
         let mut outcome = active.file.poll(&mut active.state);
         if matches!(&outcome, Ok(Poll::NeedsReinitialize)) {
+            if validate_rollout(
+                &self.layout.sessions,
+                &active.path,
+                &active.thread_id,
+                require_desktop_root,
+            )
+            .is_none()
+            {
+                active.rejected = true;
+                active.rejected_stamp = file_stamp(&active.path);
+                active.state.reset();
+                active.baseline = "none";
+                self.status.rollout = Some("rollout-untrusted");
+                return;
+            }
             outcome = active
                 .file
                 .initialize(&mut active.state)
                 .map(|()| Poll::Updated);
+            if outcome.is_ok()
+                && validate_rollout(
+                    &self.layout.sessions,
+                    &active.path,
+                    &active.thread_id,
+                    require_desktop_root,
+                )
+                .is_none()
+            {
+                active.rejected = true;
+                active.rejected_stamp = file_stamp(&active.path);
+                active.state.reset();
+                active.baseline = "none";
+                self.status.rollout = Some("rollout-untrusted");
+                return;
+            }
+            if outcome.is_ok() {
+                active.baseline = baseline_for(&mut active.state, active.tokens_used);
+            }
             if outcome.is_ok() && active.file.tail_was_extended {
                 self.status.rollout = Some("tail-window-extended");
             }
@@ -475,6 +578,12 @@ impl SessionTracker {
 
     pub fn snapshot(&self) -> MetricsSnapshot {
         let mut snapshot = match (&self.target, &self.active) {
+            (Some(target), Some(active)) if active.rejected => MetricsSnapshot {
+                thread_id: Some(target.thread_id.clone()),
+                source: target.source,
+                generation: self.generation,
+                ..MetricsSnapshot::waiting(target.source)
+            },
             (Some(target), Some(active)) => {
                 let tracker = &active.state.tracker;
                 MetricsSnapshot {

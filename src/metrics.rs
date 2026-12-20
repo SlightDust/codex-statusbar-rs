@@ -791,7 +791,11 @@ impl MetricsSnapshot {
         row("Total:", &self.display_total().to_string());
         row(
             "Cache hit:",
-            &fmt_cache_percent(self.input_tokens, self.cached_input_tokens),
+            &if self.total_only {
+                String::from("--")
+            } else {
+                fmt_cache_percent(self.input_tokens, self.cached_input_tokens)
+            },
         );
         row(
             "Merged model elapsed ms:",

@@ -537,6 +537,7 @@ pub struct RolloutStreamState {
     output_tokens: i64,
     reasoning_output_tokens: i64,
     has_cumulative_usage: bool,
+    has_output_baseline: bool,
     has_rollout_usage: bool,
     carrier: Carrier,
     duplicate_usage_readings_ignored: u64,
@@ -637,14 +638,14 @@ impl RolloutStreamState {
                 Some(turn_id),
                 false,
                 self.output_tokens,
-                self.has_cumulative_usage,
+                self.has_output_baseline,
             );
         } else if self.tracker.turn_id().is_none() {
             self.tracker.begin_turn(
                 Some(turn_id),
                 false,
                 self.output_tokens,
-                self.has_cumulative_usage,
+                self.has_output_baseline,
             );
         }
     }
@@ -694,7 +695,7 @@ impl RolloutStreamState {
                     non_empty(payload.turn_id.as_deref()),
                     true,
                     self.output_tokens,
-                    self.has_cumulative_usage,
+                    self.has_output_baseline,
                 );
             }
             "task_complete" => {
@@ -757,7 +758,7 @@ impl RolloutStreamState {
         if usage.is_empty() {
             return;
         }
-        let same_reading = self.has_cumulative_usage
+        let same_reading = self.has_output_baseline
             && usage.total() == self.total_tokens
             && usage.input() == self.input_tokens
             && usage.cached() == self.cached_input_tokens
@@ -777,6 +778,7 @@ impl RolloutStreamState {
         self.output_tokens = usage.output();
         self.reasoning_output_tokens = usage.reasoning();
         self.has_cumulative_usage = true;
+        self.has_output_baseline = true;
         self.has_rollout_usage = true;
         self.tracker
             .observe_thread_cumulative_output(usage.output(), true);
@@ -790,7 +792,10 @@ impl RolloutStreamState {
         self.output_tokens = 0;
         self.reasoning_output_tokens = 0;
         self.has_cumulative_usage = false;
+        self.has_output_baseline = false;
         self.has_rollout_usage = false;
+        self.carrier = Carrier::None;
+        self.duplicate_usage_readings_ignored = 0;
         self.context_window_tokens = 0;
         self.context_used_tokens = 0;
         self.current_turn_id = None;
@@ -847,6 +852,10 @@ impl RolloutStreamState {
 
     pub fn has_cumulative_usage(&self) -> bool {
         self.has_cumulative_usage
+    }
+
+    pub fn has_output_baseline(&self) -> bool {
+        self.has_output_baseline
     }
 
     pub fn has_rollout_usage(&self) -> bool {

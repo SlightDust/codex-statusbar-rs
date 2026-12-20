@@ -533,3 +533,223 @@ fn a_rewritten_log_is_reinitialized_without_stale_numbers() {
     assert_eq!(tracker.generation(), generation);
     assert!(snapshot.warnings.iter().all(|w| w != "rollout-unreadable"));
 }
+
+const X: &str = "11111111-1111-7111-8111-111111111111";
+const Y: &str = "22222222-2222-7222-8222-222222222222";
+
+fn modern_lines() -> Vec<String> {
+    fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fixture-modern.jsonl"),
+    )
+    .unwrap()
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn modern_log(lines: &[String]) -> String {
+    format!("{}\n", lines.join("\n"))
+}
+
+fn modern_path(fixture: &Fixture) -> std::path::PathBuf {
+    fixture
+        .layout
+        .sessions
+        .join("2026")
+        .join("12")
+        .join("20")
+        .join(format!("rollout-{X}.jsonl"))
+}
+
+fn close(actual: Option<f64>, expected: f64) -> bool {
+    actual.is_some_and(|value| (value - expected).abs() < 1e-9)
+}
+
+#[test]
+fn state_database_baseline_does_not_inflate_the_first_turn_tps() {
+    let fixture = Fixture::new("state-db-turn");
+    let lines = modern_lines();
+    let log = modern_path(&fixture);
+    fs::write(&log, modern_log(&lines[..1])).unwrap();
+    fixture.add_thread(X, Some(&log), 12_345, "vscode", 1_000);
+    fixture.set_route(&route(X));
+    let mut tracker = fixture.tracker(None, PollIntervals::IMMEDIATE);
+
+    let snapshot = settle(&mut tracker);
+    assert!(!snapshot.waiting);
+    assert_eq!(snapshot.baseline_source, "state-db");
+    assert!(snapshot.total_only);
+    assert_eq!(snapshot.total_tokens, 12_345);
+    assert_eq!(snapshot.tps, None);
+
+    append(&log, &lines[8..13]);
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.baseline_source, "rollout-tail");
+    assert!(!snapshot.total_only);
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.merged_model_elapsed_ms, 3_000);
+    assert_eq!(snapshot.turn_output_tokens, 300);
+    assert!(close(snapshot.tps, 100.0));
+    assert_eq!(snapshot.total_tokens, 221_700);
+    assert_eq!(snapshot.carrier, "token_usage_record");
+    assert!(snapshot.warnings.is_empty());
+}
+
+fn assert_replacement_rejected(name: &str, forced: bool) {
+    let fixture = Fixture::new(name);
+    let lines = modern_lines();
+    let log = modern_path(&fixture);
+    fs::write(&log, modern_log(&lines)).unwrap();
+    fixture.add_thread(X, Some(&log), 12_345, "vscode", 1_000);
+    fixture.set_route(&route(X));
+    let forced_thread = forced.then_some(X);
+    let mut tracker = fixture.tracker(forced_thread, PollIntervals::IMMEDIATE);
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.thread_id.as_deref(), Some(X));
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.input_tokens, 220_000);
+
+    let mut foreign_lines = vec![lines[0].clone()];
+    foreign_lines.extend_from_slice(&lines[8..13]);
+    let foreign = modern_log(&foreign_lines)
+        .replace(X, Y)
+        .replace("220000", "330000");
+    fs::write(&log, foreign).unwrap();
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.thread_id.as_deref(), Some(X));
+    assert!(snapshot.waiting);
+    assert_eq!(snapshot.input_tokens, 0);
+    assert_eq!(snapshot.output_tokens, 0);
+    assert_eq!(snapshot.total_tokens, 0);
+    assert_eq!(snapshot.tps, None);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+    assert!(!snapshot.diagnostic_block().contains("330000"));
+
+    let snapshot = settle(&mut tracker);
+    assert!(snapshot.waiting);
+    assert_eq!(snapshot.input_tokens, 0);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+
+    fs::write(&log, modern_log(&lines)).unwrap();
+    let snapshot = settle(&mut tracker);
+    assert!(!snapshot.waiting);
+    assert_eq!(snapshot.input_tokens, 220_000);
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.baseline_source, "rollout-tail");
+    assert!(snapshot.warnings.is_empty());
+
+    fs::write(&log, modern_log(&lines[..8])).unwrap();
+    let snapshot = settle(&mut tracker);
+    assert!(!snapshot.waiting);
+    assert_eq!(snapshot.input_tokens, 100_000);
+    assert_eq!(snapshot.output_tokens, 1_400);
+    assert!(close(snapshot.tps, 200.0));
+    assert!(snapshot.warnings.is_empty());
+}
+
+#[test]
+fn a_replaced_log_with_another_session_is_not_published_on_the_desktop_route() {
+    assert_replacement_rejected("replaced-other-route", false);
+}
+
+#[test]
+fn a_replaced_log_with_another_session_is_not_published_when_forced() {
+    assert_replacement_rejected("replaced-other-forced", true);
+}
+
+#[test]
+fn truncating_to_the_session_header_restores_the_state_database_baseline() {
+    let fixture = Fixture::new("truncate-baseline");
+    let lines = modern_lines();
+    let log = modern_path(&fixture);
+    fs::write(&log, modern_log(&lines)).unwrap();
+    fixture.add_thread(X, Some(&log), 12_345, "vscode", 1_000);
+    fixture.set_route(&route(X));
+    let mut tracker = fixture.tracker(None, PollIntervals::IMMEDIATE);
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.baseline_source, "rollout-tail");
+    assert_eq!(snapshot.carrier, "token_usage_record");
+
+    fs::write(&log, modern_log(&lines[..1])).unwrap();
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.baseline_source, "state-db");
+    assert!(snapshot.total_only);
+    assert_eq!(snapshot.total_tokens, 12_345);
+    assert_eq!(snapshot.carrier, "none");
+    assert_eq!(snapshot.output_tokens, 0);
+    assert_eq!(snapshot.tps, None);
+    assert!(snapshot.warnings.is_empty());
+    let cache_row = snapshot
+        .diagnostic_block()
+        .lines()
+        .find(|line| line.starts_with("Cache hit:"))
+        .unwrap()
+        .to_owned();
+    assert!(cache_row.ends_with("--"), "{cache_row}");
+
+    append(&log, &lines[8..13]);
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.baseline_source, "rollout-tail");
+    assert!(!snapshot.total_only);
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.turn_output_tokens, 300);
+    assert!(close(snapshot.tps, 100.0));
+    assert_eq!(snapshot.total_tokens, 221_700);
+    assert_eq!(snapshot.carrier, "token_usage_record");
+    assert!(snapshot.warnings.is_empty());
+}
+
+#[test]
+fn reinitializing_keeps_the_originator_rules_for_forced_and_desktop_sources() {
+    let fixture = Fixture::new("replaced-origin-forced");
+    let log = modern_path(&fixture);
+    fs::write(
+        &log,
+        log_text(X, "codex_exec", "\"exec\"", &[(1_000, 600, 600)]),
+    )
+    .unwrap();
+    fixture.add_thread(X, Some(&log), 1_600, "exec", 1_000);
+    let mut tracker = fixture.tracker(Some(X), PollIntervals::IMMEDIATE);
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.source, SOURCE_FORCED);
+    assert_eq!(snapshot.output_tokens, 600);
+
+    fs::write(
+        &log,
+        log_text(X, "codex_exec", "\"exec\"", &[(2_000, 300, 300)]),
+    )
+    .unwrap();
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.source, SOURCE_FORCED);
+    assert!(!snapshot.waiting);
+    assert_eq!(snapshot.output_tokens, 300);
+    assert_eq!(snapshot.total_tokens, 2_300);
+    assert!(snapshot.warnings.is_empty());
+
+    let fixture = Fixture::new("replaced-origin-route");
+    let log = modern_path(&fixture);
+    fs::write(
+        &log,
+        log_text(X, "Codex Desktop", "\"vscode\"", &[(1_000, 600, 600)]),
+    )
+    .unwrap();
+    fixture.add_thread(X, Some(&log), 1_600, "vscode", 1_000);
+    fixture.set_route(&route(X));
+    let mut tracker = fixture.tracker(None, PollIntervals::IMMEDIATE);
+    assert_eq!(settle(&mut tracker).output_tokens, 600);
+
+    fs::write(
+        &log,
+        log_text(X, "codex_exec", "\"exec\"", &[(2_000, 300, 300)]),
+    )
+    .unwrap();
+    let snapshot = settle(&mut tracker);
+    assert_eq!(snapshot.source, SOURCE_DESKTOP_ROUTE);
+    assert!(snapshot.waiting);
+    assert_eq!(snapshot.output_tokens, 0);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+}
