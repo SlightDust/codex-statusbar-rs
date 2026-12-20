@@ -104,7 +104,7 @@ cargo build --release
 产物在 `target\x86_64-pc-windows-msvc\release\codex-statusbar-rs.exe`。发布用的 EXE 与 SHA-256 在 `dist\` 目录：
 
 - `dist\codex-statusbar-rs.exe`：524,800 字节（0.50 MiB）
-- `dist\codex-statusbar-rs.exe.sha256`：`5c69e0cdc6ae1af45f226fbe7f146b9145955462beda986c3e03559866183251`
+- `dist\codex-statusbar-rs.exe.sha256`：`d4595e3d9365568f92670dd6e567d3d7fea5af57a0b665b8ec423425e23ca945`
 
 ## 性能对比
 
@@ -121,7 +121,7 @@ cargo build --release
 
 说明：
 
-- Rust 版数据采集于修复 COM 释放顺序之后、代码审查修复之前的 release 构建。当前 `dist\codex-statusbar-rs.exe` 已包含审查修复（状态库基线、重新初始化校验、截断后基线重算）；修复后短测（10 秒预热 + 20 秒采样）为 2,628 KiB，差异来自测量时 Codex 会话状态不同，均在 2.6 MiB 左右。最终 `dist` 构建未重跑 60 秒采样。
+- Rust 版数据采集于修复 COM 释放顺序之后、代码审查修复之前的 release 构建。当前 `dist\codex-statusbar-rs.exe` 已包含两轮审查修复（状态库基线、重新初始化校验、截断后基线重算、已拒绝日志低频复查、仅总量时诊断块隐藏未知分项）；修复后短测（10 秒预热 + 20 秒采样）为 2,628 KiB，差异来自测量时 Codex 会话状态不同，均在 2.6 MiB 左右。最终 `dist` 构建未重跑 60 秒采样。
 - C# 版未在同一时段启动测量，因为它在用户机器上处于“使用中”状态，启动它会弹出托盘图标并可能干扰用户；计划里的基线（EXE 64,354,181 字节、单次私有工作集约 57 MiB）来自开发计划文档。
 - “生成时峰值”未单独测量（生成过程即 Codex 流式输出时状态条持续重绘），仅记录空闲与切换后的稳定值。
 

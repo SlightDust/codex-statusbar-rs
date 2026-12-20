@@ -28,7 +28,10 @@ struct ActiveSession {
     baseline: &'static str,
     rejected: bool,
     rejected_stamp: Option<(u64, Option<SystemTime>)>,
+    rejected_retry_at: Option<Instant>,
 }
+
+const REJECTED_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 struct Status {
@@ -151,7 +154,7 @@ impl SessionTracker {
             self.refresh_target(now);
         }
         self.refresh_active(now);
-        self.poll_rollout();
+        self.poll_rollout(now);
         let snapshot = self.snapshot();
         if self.last_snapshot.as_ref() == Some(&snapshot) {
             return None;
@@ -460,21 +463,27 @@ impl SessionTracker {
             baseline,
             rejected: false,
             rejected_stamp: None,
+            rejected_retry_at: None,
         });
     }
 
-    fn poll_rollout(&mut self) {
+    fn poll_rollout(&mut self, now: Instant) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
         let require_desktop_root = active.source != SOURCE_FORCED;
         if active.rejected {
-            let stamp = file_stamp(&active.path);
-            if stamp.is_none() || stamp == active.rejected_stamp {
+            let Some(stamp) = file_stamp(&active.path) else {
+                self.status.rollout = Some("rollout-untrusted");
+                return;
+            };
+            let changed = active.rejected_stamp.as_ref() != Some(&stamp);
+            if !changed && !due(now, active.rejected_retry_at, REJECTED_RETRY_INTERVAL) {
                 self.status.rollout = Some("rollout-untrusted");
                 return;
             }
-            active.rejected_stamp = stamp;
+            active.rejected_stamp = Some(stamp);
+            active.rejected_retry_at = Some(now);
             if validate_rollout(
                 &self.layout.sessions,
                 &active.path,
@@ -499,11 +508,13 @@ impl SessionTracker {
                         active.state.reset();
                         active.baseline = "none";
                         active.rejected_stamp = file_stamp(&active.path);
+                        active.rejected_retry_at = Some(now);
                         self.status.rollout = Some("rollout-untrusted");
                         return;
                     }
                     active.rejected = false;
                     active.rejected_stamp = None;
+                    active.rejected_retry_at = None;
                     active.baseline = baseline_for(&mut active.state, active.tokens_used);
                     self.status.rollout = active
                         .file
@@ -526,6 +537,7 @@ impl SessionTracker {
             {
                 active.rejected = true;
                 active.rejected_stamp = file_stamp(&active.path);
+                active.rejected_retry_at = Some(now);
                 active.state.reset();
                 active.baseline = "none";
                 self.status.rollout = Some("rollout-untrusted");
@@ -546,6 +558,7 @@ impl SessionTracker {
             {
                 active.rejected = true;
                 active.rejected_stamp = file_stamp(&active.path);
+                active.rejected_retry_at = Some(now);
                 active.state.reset();
                 active.baseline = "none";
                 self.status.rollout = Some("rollout-untrusted");

@@ -785,9 +785,30 @@ impl MetricsSnapshot {
         row("Turn:", &short_id(self.turn_id.as_deref(), 8));
         row("Streaming:", if self.streaming { "true" } else { "false" });
         row("TPS state:", self.tps_state);
-        row("Input:", &self.input_tokens.to_string());
-        row("Cached:", &self.cached_input_tokens.to_string());
-        row("Output:", &self.output_tokens.to_string());
+        row(
+            "Input:",
+            &if self.total_only {
+                String::from("--")
+            } else {
+                self.input_tokens.to_string()
+            },
+        );
+        row(
+            "Cached:",
+            &if self.total_only {
+                String::from("--")
+            } else {
+                self.cached_input_tokens.to_string()
+            },
+        );
+        row(
+            "Output:",
+            &if self.total_only {
+                String::from("--")
+            } else {
+                self.output_tokens.to_string()
+            },
+        );
         row("Total:", &self.display_total().to_string());
         row(
             "Cache hit:",
@@ -991,6 +1012,30 @@ mod tests {
                 .iter()
                 .any(|(label, _)| *label == "用量")
         );
+    }
+
+    #[test]
+    fn total_only_diagnostic_hides_unknown_breakdown() {
+        let mut snapshot = MetricsSnapshot::waiting("sqlite-fallback");
+        snapshot.total_only = true;
+        snapshot.input_tokens = 12_345;
+        snapshot.cached_input_tokens = 0;
+        snapshot.output_tokens = 0;
+        snapshot.total_tokens = 12_345;
+        snapshot.baseline_source = "state-db";
+        let block = snapshot.diagnostic_block();
+        assert!(block.contains("\nInput:               --\n"));
+        assert!(block.contains("\nCached:              --\n"));
+        assert!(block.contains("\nOutput:              --\n"));
+        assert!(block.contains("\nTotal:               12345\n"));
+        assert!(block.contains("\nCache hit:           --\n"));
+
+        let known_zero = MetricsSnapshot::waiting("desktop-route");
+        let block = known_zero.diagnostic_block();
+        assert!(block.contains("\nInput:               0\n"));
+        assert!(block.contains("\nCached:              0\n"));
+        assert!(block.contains("\nOutput:              0\n"));
+        assert!(block.contains("\nTotal:               0\n"));
     }
 
     #[test]

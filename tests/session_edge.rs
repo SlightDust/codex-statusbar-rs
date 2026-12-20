@@ -568,6 +568,11 @@ fn close(actual: Option<f64>, expected: f64) -> bool {
     actual.is_some_and(|value| (value - expected).abs() < 1e-9)
 }
 
+fn set_modified(path: &Path, modified: SystemTime) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
 #[test]
 fn state_database_baseline_does_not_inflate_the_first_turn_tps() {
     let fixture = Fixture::new("state-db-turn");
@@ -660,6 +665,77 @@ fn a_replaced_log_with_another_session_is_not_published_when_forced() {
     assert_replacement_rejected("replaced-other-forced", true);
 }
 
+fn assert_rejected_log_is_rechecked(name: &str, forced: bool) {
+    let fixture = Fixture::new(name);
+    let lines = modern_lines();
+    let log = modern_path(&fixture);
+    fs::write(&log, modern_log(&lines)).unwrap();
+    fixture.add_thread(X, Some(&log), 12_345, "vscode", 1_000);
+    fixture.set_route(&route(X));
+    let forced_thread = forced.then_some(X);
+    let mut tracker = fixture.tracker(forced_thread, PollIntervals::IMMEDIATE);
+    let start = Instant::now();
+    let snapshot = advance(&mut tracker, start);
+    assert_eq!(snapshot.thread_id.as_deref(), Some(X));
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.total_tokens, 221_700);
+
+    let mut short = vec![lines[0].clone()];
+    short.extend_from_slice(&lines[8..13]);
+    let foreign = modern_log(&short).replace(X, Y).replace("220000", "330000");
+    fs::write(&log, foreign).unwrap();
+    let stamp = {
+        let meta = fs::metadata(&log).unwrap();
+        (meta.len(), meta.modified().unwrap())
+    };
+
+    let rejected_at = start + 1_000 * MS;
+    let snapshot = advance(&mut tracker, rejected_at);
+    assert!(snapshot.waiting);
+    assert_eq!(snapshot.input_tokens, 0);
+    assert_eq!(snapshot.output_tokens, 0);
+    assert_eq!(snapshot.total_tokens, 0);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+    assert!(!snapshot.diagnostic_block().contains("330000"));
+
+    let snapshot = advance(&mut tracker, rejected_at + 5_000 * MS);
+    assert!(snapshot.waiting);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+    assert!(!snapshot.diagnostic_block().contains("330000"));
+
+    fs::write(&log, modern_log(&short)).unwrap();
+    set_modified(&log, stamp.1);
+    let meta = fs::metadata(&log).unwrap();
+    assert_eq!((meta.len(), meta.modified().unwrap()), stamp);
+
+    let snapshot = advance(&mut tracker, rejected_at + 6_000 * MS);
+    assert!(snapshot.waiting);
+    assert!(snapshot.warnings.iter().any(|w| w == "rollout-untrusted"));
+    assert_eq!(snapshot.total_tokens, 0);
+
+    let snapshot = advance(&mut tracker, rejected_at + 10_000 * MS);
+    assert!(!snapshot.waiting);
+    assert_eq!(snapshot.thread_id.as_deref(), Some(X));
+    assert_eq!(snapshot.input_tokens, 220_000);
+    assert_eq!(snapshot.cached_input_tokens, 204_000);
+    assert_eq!(snapshot.output_tokens, 1_700);
+    assert_eq!(snapshot.total_tokens, 221_700);
+    assert_eq!(snapshot.turn_output_tokens, 300);
+    assert!(close(snapshot.tps, 100.0));
+    assert_eq!(snapshot.baseline_source, "rollout-tail");
+    assert!(snapshot.warnings.is_empty());
+}
+
+#[test]
+fn a_rejected_log_with_the_same_stamp_is_rechecked_on_the_desktop_route() {
+    assert_rejected_log_is_rechecked("recheck-same-stamp-route", false);
+}
+
+#[test]
+fn a_rejected_log_with_the_same_stamp_is_rechecked_when_forced() {
+    assert_rejected_log_is_rechecked("recheck-same-stamp-forced", true);
+}
+
 #[test]
 fn truncating_to_the_session_header_restores_the_state_database_baseline() {
     let fixture = Fixture::new("truncate-baseline");
@@ -683,24 +759,40 @@ fn truncating_to_the_session_header_restores_the_state_database_baseline() {
     assert_eq!(snapshot.output_tokens, 0);
     assert_eq!(snapshot.tps, None);
     assert!(snapshot.warnings.is_empty());
-    let cache_row = snapshot
-        .diagnostic_block()
+    let block = snapshot.diagnostic_block();
+    for label in ["Input:", "Cached:", "Output:", "Cache hit:"] {
+        let row = block.lines().find(|line| line.starts_with(label)).unwrap();
+        assert!(row.ends_with("--"), "{row}");
+    }
+    let total_row = block
         .lines()
-        .find(|line| line.starts_with("Cache hit:"))
-        .unwrap()
-        .to_owned();
-    assert!(cache_row.ends_with("--"), "{cache_row}");
+        .find(|line| line.starts_with("Total:"))
+        .unwrap();
+    assert!(total_row.ends_with("12345"), "{total_row}");
 
     append(&log, &lines[8..13]);
     let snapshot = settle(&mut tracker);
     assert_eq!(snapshot.baseline_source, "rollout-tail");
     assert!(!snapshot.total_only);
+    assert_eq!(snapshot.input_tokens, 220_000);
+    assert_eq!(snapshot.cached_input_tokens, 204_000);
     assert_eq!(snapshot.output_tokens, 1_700);
     assert_eq!(snapshot.turn_output_tokens, 300);
     assert!(close(snapshot.tps, 100.0));
     assert_eq!(snapshot.total_tokens, 221_700);
     assert_eq!(snapshot.carrier, "token_usage_record");
     assert!(snapshot.warnings.is_empty());
+    let block = snapshot.diagnostic_block();
+    for (label, value) in [
+        ("Input:", "220000"),
+        ("Cached:", "204000"),
+        ("Output:", "1700"),
+        ("Total:", "221700"),
+        ("Cache hit:", "92.73%"),
+    ] {
+        let row = block.lines().find(|line| line.starts_with(label)).unwrap();
+        assert!(row.ends_with(value), "{row}");
+    }
 }
 
 #[test]
