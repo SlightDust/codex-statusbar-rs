@@ -92,7 +92,7 @@ C# 版的自启配置、设置文件与进程都没有被改动过。
 
 ## 从源码构建
 
-需要 Rust stable（MSVC 工具链）与 Visual Studio C++ 生成工具 + Windows SDK。仓库的 `.cargo/config.toml` 已把默认目标固定为 `x86_64-pc-windows-msvc`。
+需要 Rust stable（MSVC 工具链）与 Visual Studio C++ 生成工具 + Windows SDK。仓库的 `.cargo/config.toml` 已把默认目标固定为 `x86_64-pc-windows-msvc`，并为该目标启用 `+crt-static`，静态链接 C 运行库。
 
 ```powershell
 cargo fmt --check
@@ -103,27 +103,29 @@ cargo build --release
 
 产物在 `target\x86_64-pc-windows-msvc\release\codex-statusbar-rs.exe`。发布用的 EXE 与 SHA-256 在 `dist\` 目录：
 
-- `dist\codex-statusbar-rs.exe`：524,800 字节（0.50 MiB）
-- `dist\codex-statusbar-rs.exe.sha256`：`d4595e3d9365568f92670dd6e567d3d7fea5af57a0b665b8ec423425e23ca945`
+- `dist\codex-statusbar-rs.exe`：623,616 字节（0.59 MiB）
+- `dist\codex-statusbar-rs.exe.sha256`：`9bdde77859debc64f0702235b14b15538ba968bab664a08c493ad14fa20f5703`
 
 ## 性能对比
 
-同机、同窗口、同会话、120 DPI、浅色主题下测量；私有工作集按 PID 匹配的 `\Process(name)\Working Set - Private` 计数器采样。Rust 版为 release 构建，预热后每秒采样一次。
+文件大小按单文件发布产物比较。C# 版（`dist\route-test\CodexStatusbar.exe`）包含 .NET 10 运行时，Rust 版（`dist\codex-statusbar-rs.exe`）静态链接 CRT，仍依赖 Windows 系统组件。
 
-| 项目 | C# 版（原版） | Rust 版 |
+前后台内存和 CPU 数据采自启用静态 CRT 前的 Rust release 构建（524,800 字节）。测量时两版在同一台电脑上同时跟随同一 Codex 窗口（120 DPI）。按 PID 核对 `\Process(name)\Working Set - Private` 计数器实例，每秒采样一次。
+
+| 项目 | C# 版（route-test） | Rust 版 |
 |---|---|---|
-| 单文件 EXE 大小 | 64,354,181 字节（61.4 MiB） | 524,800 字节（0.50 MiB） |
-| 前台空闲私有工作集（中位数 / 峰值） | 待补测（计划基线约 57 MiB） | 2,456 KiB / 2,472 KiB（60 秒采样） |
-| 后台隐藏私有工作集（中位数 / 峰值） | 待补测 | 2,512 KiB / 2,572 KiB（30 秒采样） |
-| 空闲 CPU（增量 / 墙钟 / 逻辑处理器数） | 待补测 | 0.0022%（60 秒采样，16 逻辑处理器） |
+| 单文件 EXE 大小 | 64,354,181 字节（61.4 MiB） | 623,616 字节（0.59 MiB） |
+| 前台私有工作集（中位数 / 峰值，60 秒） | 79,644 KiB / 88,072 KiB | 3,424 KiB / 3,464 KiB |
+| 后台隐藏私有工作集（中位数 / 峰值，30 秒） | 80,762 KiB / 87,932 KiB | 3,444 KiB / 3,444 KiB |
+| 前台平均 CPU（60 秒，16 逻辑处理器） | 0.1297% | 0.0584% |
 | 连续切换 50 次后的私有工作集 / 句柄数 | 待补测 | 2,632 KiB / 251（切换前 1,880 KiB / 192） |
 | 连续切换 50 次的界面延迟（中位数） | 待补测 | 50 ms |
 
 说明：
 
-- Rust 版数据采集于修复 COM 释放顺序之后、代码审查修复之前的 release 构建。当前 `dist\codex-statusbar-rs.exe` 已包含两轮审查修复（状态库基线、重新初始化校验、截断后基线重算、已拒绝日志低频复查、仅总量时诊断块隐藏未知分项）；修复后短测（10 秒预热 + 20 秒采样）为 2,628 KiB，差异来自测量时 Codex 会话状态不同，均在 2.6 MiB 左右。最终 `dist` 构建未重跑 60 秒采样。
-- C# 版未在同一时段启动测量，因为它在用户机器上处于“使用中”状态，启动它会弹出托盘图标并可能干扰用户；计划里的基线（EXE 64,354,181 字节、单次私有工作集约 57 MiB）来自开发计划文档。
-- “生成时峰值”未单独测量（生成过程即 Codex 流式输出时状态条持续重绘），仅记录空闲与切换后的稳定值。
+- 前后台分两轮测量。Rust 版沿用已运行的进程，C# 版每轮启动后预热 10 秒。前台 60 个采样点两版均可见。后台切到空白窗口，等待 5 秒后采样，30 个采样点两版均隐藏。
+- CPU 按进程 CPU 时间增量除以实际经过时间和逻辑处理器数计算。采样期间 Codex 仍在执行任务，数据仅代表本次负载，未单独测量完全空闲时的 CPU 或流式生成时的峰值。
+- 连续切换两项沿用 Rust 版修复 COM 释放顺序后、代码审查修复前的 release 构建数据，本次未重测。
 
 ## 已知限制
 
