@@ -1,4 +1,8 @@
-# codex-statusbar-rs
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="codex-statusbar-rs logo">
+</p>
+
+<h1 align="center">codex-statusbar-rs</h1>
 
 Windows 10/11 x64 原生的 Codex 状态栏：一个不抢焦点、鼠标可穿透的悬浮条，显示在 Codex 桌面版输入框的上下文指示器左侧，实时给出输出速度（TPS）、首 Token 延迟（TTFT）、累计 Token 与缓存命中率。
 

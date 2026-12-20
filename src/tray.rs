@@ -66,6 +66,30 @@ fn wide_z(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+fn icon_pixel(x: f32, y: f32, scale: f32) -> [u8; 4] {
+    let coverage = |distance: f32| (0.5 - distance * scale).clamp(0.0, 1.0);
+    let dx = ((x - 8.0).abs() - 3.5).max(0.0);
+    let dy = ((y - 8.0).abs() - 3.5).max(0.0);
+    let alpha = coverage(dx.hypot(dy) - 4.0);
+
+    let t = ((x - 4.0 + (y - 8.0).abs()) * 0.5).clamp(0.0, 3.0);
+    let prompt = (x - 4.0 - t).hypot((y - 8.0).abs() - t);
+    let bar = (x - x.clamp(9.5, 12.0)).hypot(y - 11.0);
+    let ink = coverage(prompt.min(bar) - 1.0);
+
+    let gradient = (x + 2.0 * y) / 48.0;
+    let channel = |start: f32, end: f32, dark: f32| {
+        let light = start + (end - start) * gradient;
+        ((light + (dark - light) * ink) * alpha).round() as u8
+    };
+    [
+        channel(175.0, 255.0, 52.0),
+        channel(255.0, 172.0, 32.0),
+        channel(113.0, 70.0, 10.0),
+        (255.0 * alpha).round() as u8,
+    ]
+}
+
 fn create_icon() -> Option<HICON> {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
     let height = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
@@ -109,25 +133,11 @@ fn create_icon() -> Option<HICON> {
     let pixels = unsafe {
         std::slice::from_raw_parts_mut(bits as *mut u8, (size as usize) * (height as usize) * 4)
     };
-    let center_x = size as f32 / 2.0;
-    let center_y = height as f32 / 2.0;
-    let radius = (size.min(height) as f32) / 2.0 - 1.0;
-    for y in 0..height {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - center_x;
-            let dy = y as f32 + 0.5 - center_y;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
-            let alpha = (coverage * 255.0) as u8;
-            let offset = ((y as usize) * (size as usize) + (x as usize)) * 4;
-            let blue = ((120.0 * coverage + 110.0 * (1.0 - coverage)) * coverage) as u8;
-            let green = ((108.0 * coverage + 150.0 * (1.0 - coverage)) * coverage) as u8;
-            let red = ((255.0 * coverage + 180.0 * (1.0 - coverage)) * coverage) as u8;
-            pixels[offset] = blue;
-            pixels[offset + 1] = green;
-            pixels[offset + 2] = red;
-            pixels[offset + 3] = alpha;
-        }
+    let scale = size.min(height) as f32 / 16.0;
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (index % size as usize) as f32 + 0.5;
+        let y = (index / size as usize) as f32 + 0.5;
+        *pixel = icon_pixel(x / scale, y / scale, scale);
     }
     let mask_bits = vec![0u8; ((size as usize) * (height as usize)).div_ceil(8) * 2];
     let mask = unsafe {
